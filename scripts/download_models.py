@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('model', choices=['Qwen3-0.6B', 'Qwen3-8B', 'Qwen3-8B-DFlash-b16'])
+    p.add_argument('model', choices=['Qwen3-0.6B', 'Qwen3-8B', 'Qwen3-8B-AWQ', 'Qwen3-8B-DFlash-b16'])
     p.add_argument('--work-root', type=Path, default=Path(os.environ.get('WORK_ROOT', ROOT/'.work')))
     p.add_argument('--revision', help='Explicit base checkpoint commit; fixed AWQ/Draft revisions cannot be changed')
     args = p.parse_args()

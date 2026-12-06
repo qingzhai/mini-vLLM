@@ -99,21 +99,24 @@
     "experiments/speculative_compare/verify_restore_weights_cpu.py": "1f2dc8565ecef8f77cd54edaf2afb1cef1744b3ac8746b0666d43795d0976785",
     "scripts/build_legacy_target_bundle.py": "e40b53625088511b3e4203ad02865ee5957551a1f1bd57073eec0adca1cf0a29",
     "scripts/build_sharegpt_factorial_bundle.py": "2e37107bd6e3da4460b37581dc847c51eb86663a2f679e56cebc3f1dcfef9cf4",
-    "scripts/download_models.py": "2b87075ab18f77468cf6cd6b49e90919deb77b6dbe57ee39affec3796984a68b",
+    "scripts/download_models.py": "aa2cd8b25c61a5a18f0b6ab64e72a9ed559de8a137c2cb6135411c1e34f7bcc7",
     "scripts/import_sharegpt_factorial.py": "d2a41b422e13cedabc6b447bff9b4e72ccf0dd69fe4ce77f89abed4ad8578cd9",
     "scripts/prepare_sharegpt_factorial.py": "dc4c294d1b119d360658ad76e8c2cd16b9eef530db82d04dc0911f5b47421252",
     "scripts/prepare_workload.py": "cde11dd77d25c6e0f53a45485d6d22f3f5f7d238ae730eea55e86451c7b426bb",
-    "scripts/run.py": "0874eeaab3ef7a411b8bdb6766728a54dc55a41af67158269c45f46e9bef8b63",
+    "scripts/run.py": "c0b331c83ba87a736cec11e641b04a55a124a22ac130420f3447c79f47847f08",
     "scripts/run_sharegpt_factorial.sh": "f0f055834d8f0c1d4688ae1003311ef12bd9a8d71fef4756b7bfa9a7986eb005",
     "scripts/setup_sharegpt_env.sh": "c2f369bf542fe122f8dbdf3bbc89c1454aeb6b12f88c8006d5df64602018a6e0",
     "benchmarks/benchmark_decoding.py": "4030aa34f05e8063a8b233fed8f482392fa61e05c0b70596076a84a43a7db54f",
     "benchmarks/benchmark_prefilling.py": "1662885407fc338cde503a1c3f7b790f9a4eca83c0d367a139f73cee95ba4d09",
-    "data/models.json": "6d5657c453505b6a3652ff66871bc1bc35b4837abdcf0af7ad51e1cf7dfdd244",
+    "data/models.json": "c9fc12308df44883b6d87b66288da7c5d70b3d31b792f51fd6b4568845bb62ef",
     "data/sharegpt-selection.json": "1e5eb58b583bf136025b20e4e841a659dece465055f942676786f47871f92624",
     "main.py": "be807954a6378af53a8e03408b2d248cba2846e7f5a5104ebbfcea6f214d1005",
     "pyproject.toml": "90261d716ee304afadded81492f232ec731c6b8b94bc34c2d00eccb8ed02db2b",
     "requirements-gpu.txt": "67e2a3b46a6b6bfd7a79c563cbf263c174270735faba4e620b219a9a488c6883",
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
-    "THIRD_PARTY_NOTICES.md": "21d3a7e7331043002fda75617ef0a716e1e37ad34660c290890ad1eead75e51a"
+    "THIRD_PARTY_NOTICES.md": "21d3a7e7331043002fda75617ef0a716e1e37ad34660c290890ad1eead75e51a",
+    "experiments/awq/awq_loader.py": "568267013f865954113aafdd98aa618cbbc8cc702c6e0ae31d33569b9e699121",
+    "experiments/awq/infer_awq.py": "8a14121c4c6043699aca139699a7ccf49e36fc69b8ca5ac829d4c4e37f25674d",
+    "experiments/awq/reference_linear.py": "679b184af33d86593787975e8cb779b2cb7b1eb696226596a500541164e46ca0"
   }
 }

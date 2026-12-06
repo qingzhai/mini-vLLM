@@ -24,6 +24,7 @@ ENTRIES = {
     'distributed': ('experiments/distributed', 'benchmark.py'),
     'sharegpt': ('experiments/sharegpt', 'bench_sharegpt.py'),
     'sharegpt-factorial': ('experiments/sharegpt', 'bench_sharegpt.py'),
+    'awq': ('experiments/awq', 'infer_awq.py'),
     'prefix': ('experiments/prefix', 'bench_prefix.py'),
     'chunked': ('experiments/chunked', 'bench_chunked.py'),
     'decode': ('benchmarks', 'benchmark_decoding.py'),
@@ -37,6 +38,7 @@ def main():
     p.add_argument('--work-root', type=Path)
     p.add_argument('--model', type=Path)
     p.add_argument('--draft', type=Path)
+    p.add_argument('--awq-model', type=Path)
     p.add_argument('--workload', type=Path)
     p.add_argument('--run-dir', type=Path)
     p.add_argument('--dry-run', action='store_true', help='Print the command without importing CUDA')
@@ -53,6 +55,7 @@ def main():
     env.update(WORK_ROOT=str(work), REPO_ROOT=str(REPO),
                MODEL_PATH=str((args.model or Path(env.get('MODEL_PATH', work / 'models/Qwen3-8B'))).expanduser().resolve()),
                DRAFT_MODEL_PATH=str((args.draft or Path(env.get('DRAFT_MODEL_PATH', work / 'models/Qwen3-8B-DFlash-b16'))).expanduser().resolve()),
+               AWQ_MODEL_PATH=str((args.awq_model or Path(env.get('AWQ_MODEL_PATH', work / 'models/Qwen3-8B-AWQ'))).expanduser().resolve()),
                SHAREGPT_WORKLOAD=str((args.workload or Path(env.get('SHAREGPT_WORKLOAD', work / 'data/sharegpt-workload.json'))).expanduser().resolve()),
                PYTHONUNBUFFERED='1', PYTHONDONTWRITEBYTECODE='1', OMP_NUM_THREADS='2',
                TOKENIZERS_PARALLELISM='false', CUBLAS_WORKSPACE_CONFIG=':4096:8',
