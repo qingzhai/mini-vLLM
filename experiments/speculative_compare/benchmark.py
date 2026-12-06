@@ -55,6 +55,7 @@ def _worker(config, algorithm):
     sys.path.insert(0, lock['source'])
     import torch
     from transformers import DynamicCache
+    from deepspec.eval.dspark import Qwen3DSparkEvaluator
     from deepspec.eval.eagle3 import Qwen3Eagle3Evaluator
     from deepspec.utils import seed_all
     from deepspec.utils.sampling import logits_to_probs, sample_from_probs
@@ -69,7 +70,7 @@ def _worker(config, algorithm):
         torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction = False
     if config.get('full_fp16_reduction', False):
         torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = False
-    cls = Qwen3Eagle3Evaluator
+    cls = Qwen3Eagle3Evaluator if algorithm == 'eagle3' else Qwen3DSparkEvaluator
     # 使用官方 build_models/generate_one_sample；跳过仅用于多 GPU 分发评测样本的 NCCL 初始化。
     evaluator = cls.__new__(cls)
     evaluator.args = SimpleNamespace(target_name_or_path=lock['models']['target']['path'],
@@ -90,6 +91,8 @@ def _worker(config, algorithm):
         raise ValueError('Reviewed comparison requires seven proposed tokens, excluding pending')
     if algorithm == 'eagle3' and int(model.config.draft_num_hidden_layers) != 1:
         raise ValueError('Official EAGLE3 cache update requires a single draft layer')
+    if algorithm == 'dflash' and (model.markov_head is not None or model.confidence_head is not None):
+        raise ValueError('DFlash checkpoint unexpectedly enables DSpark heads')
     folder = Path(config['output'])
     workload = read_json(Path(config['lock']).parent / 'workload.json')
     props = torch.cuda.get_device_properties(0)
