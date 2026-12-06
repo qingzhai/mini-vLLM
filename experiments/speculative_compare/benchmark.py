@@ -150,12 +150,13 @@ def _worker(config, algorithm):
             evaluator.target_model.trace = []
             evaluator.target_model.executor.reset_counters()
         evaluator.args.max_new_tokens = count
+        evaluator.args.confidence_threshold = float(mode.rsplit('_', 1)[-1]) if mode.startswith('dspark_conf_') else 0.0
         try:
             if mode == 'ar':
                 return generate_ar(ids, count)
             if algorithm == 'dspark':
                 model.markov_head = None if mode == 'dspark_no_markov' else original_markov
-                model.confidence_head = None
+                model.confidence_head = None if mode in ('dspark_no_markov', 'dspark_markov_only') else original_confidence
             return evaluator.generate_one_sample(input_ids=ids, stop_token_ids=None)
         finally:
             if algorithm == 'dspark':

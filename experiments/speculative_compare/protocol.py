@@ -20,7 +20,8 @@ DATASETS = ('gsm8k', 'humaneval', 'mt-bench')
 MODES = {
     'eagle3': ('ar', 'eagle3'),
     'dflash': ('ar', 'dflash'),
-    'dspark': ('ar', 'dspark_no_markov', 'dspark_markov_only'),
+    'dspark': ('ar', 'dspark_no_markov', 'dspark_markov_only',
+               'dspark_fixed', 'dspark_conf_0.5', 'dspark_conf_0.8'),
 }
 
 
