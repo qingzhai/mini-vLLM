@@ -6,3 +6,5 @@
 - Qwen3 模型与 tokenizer 来自 [Qwen](https://huggingface.co/Qwen)。模型、tokenizer 和数据集遵循各自许可证，本仓库不分发权重。
 - ShareGPT 派生负载来自 [heka-ai/sharegpt-english-10k-vllm-serving-benchmark](https://huggingface.co/datasets/heka-ai/sharegpt-english-10k-vllm-serving-benchmark)，revision `854a6eb3c310f07f9e8b269a735bf6fe547e543d`。仓库保留样本 ID、行号和 token 哈希，原始对话和输入 token 数据由准备脚本在本地生成。`data/sharegpt-reference` 保留模型生成的参考输出 token 与验证元数据。
 
+
+- 投机解码对照使用 DeepSpec 005e03b81cec38b7da6399833d609ee89a2587f2（MIT）。官方提议、验证与接受逻辑随外部源码提供。
