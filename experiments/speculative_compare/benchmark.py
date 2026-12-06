@@ -95,6 +95,8 @@ def _worker(config, algorithm):
         raise ValueError('DFlash checkpoint unexpectedly enables DSpark heads')
     if algorithm == 'dspark' and (model.markov_head is None or model.confidence_head is None):
         raise ValueError('DSpark checkpoint must have Markov and confidence heads')
+    # 消融期间仍持有全部权重，防止把不同驻留量混入计算开销对照。
+    original_markov = getattr(model, 'markov_head', None)
     original_confidence = getattr(model, 'confidence_head', None)
     folder = Path(config['output'])
     workload = read_json(Path(config['lock']).parent / 'workload.json')
@@ -152,11 +154,12 @@ def _worker(config, algorithm):
             if mode == 'ar':
                 return generate_ar(ids, count)
             if algorithm == 'dspark':
+                model.markov_head = None if mode == 'dspark_no_markov' else original_markov
                 model.confidence_head = None
             return evaluator.generate_one_sample(input_ids=ids, stop_token_ids=None)
         finally:
             if algorithm == 'dspark':
-                model.confidence_head = original_confidence
+                model.markov_head, model.confidence_head = original_markov, original_confidence
             if native:
                 evaluator.target_model.release_cache()
 
