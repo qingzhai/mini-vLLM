@@ -1,0 +1,36 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+.idea/
+.vscode/
+.venv/
+venv*/
+.work/
+.cache/
+/cache/
+/models/
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.zip
+*.tar*
+*.log
+.env
+.env.*
+!.env.example
+*.egg-info/
+build/
+dist/
+rendered/
+# Local rental/migration notes; reproducible experiment docs live elsewhere.
+/docs/NEXT_SESSION.zh.md
+# Full hardware inventories remain in the original local records ZIPs.
+/results/speculative_compare/**/nvidia-smi.txt
+
+# Private career and interview material kept locally.
+/docs/INTERVIEW.zh.md
+/docs/MOCK_INTERVIEW_REVIEW.zh.md
+/docs/RESUME.zh.docx
+/docs/RESUME.zh.md
+/scripts/export_resume_docx.py
