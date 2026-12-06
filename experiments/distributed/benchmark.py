@@ -21,7 +21,7 @@ def verify_manifest():
 
 def summarize(run_dir):
     import csv
-    modes = ['single', 'tp2', 'dp2']
+    modes = ['single', 'tp2', 'dp2', 'pd']
     reports = {m: json.loads((run_dir/f'{m}-details.json').read_text())
                for m in modes if (run_dir/f'{m}-details.json').is_file()}
     rows = []
@@ -35,6 +35,10 @@ def summarize(run_dir):
                        peak_rank1_gib=case['ranks'][1]['peak_allocated_gib'] if len(case['ranks']) > 1 else None,
                        exact_sequences=match.get('exact_sequences'), sequences=match.get('sequences'),
                        all_pages_released=case['all_pages_released'])
+            transfer = case.get('transfers', [])
+            row.update(kv_transfer_bytes=sum(t['bytes'] for t in transfer),
+                       kv_handoff_total_s=sum(t['total_s'] for t in transfer),
+                       kv_handoff_avg_ms=sum(t['total_s'] for t in transfer)*1000/len(transfer) if transfer else None)
             rows.append(row)
     by_key = {(r['mode'], r['case']): r for r in rows}
     for row in rows:
@@ -48,10 +52,10 @@ def summarize(run_dir):
             writer.writeheader()
             writer.writerows(rows)
     write_json(run_dir/'summary.json', rows)
-    text = ['# Single / TP2 / DP2 实验结果', '',
+    text = ['# Single / TP2 / DP2 / 1P1D 实验结果', '',
             '同一 FP16 Qwen3-8B + FP32 LM Head；固定计算路径，所有阶段使用 per-query PagedAttention。',
             '本轮关闭 Flash Prefill、CUDA Graph、AWQ、DFlash、Prefix、Chunk。每种负载一次正式测量。',
-            '含 CPU 调度、worker RPC、排队和采样；不含模型加载、分词、预热及诊断。', '',
+            '含 CPU 调度、worker RPC、排队、采样与 PD KV 传输；不含模型加载、分词、预热及诊断。', '',
             '| 负载 | 模式 | 总耗时 s | tokens/s | tokens/(GPU·s) | 平均 TTFT s | P99 ITL ms | 序列一致 |',
             '|---|---|---:|---:|---:|---:|---:|---:|']
     for r in rows:
@@ -59,11 +63,14 @@ def summarize(run_dir):
         text.append(f"| {r['case']} | {r['mode']} | {r['total_s']:.3f} | {r['output_tokens_per_s']:.3f} | "
                     f"{r['output_tokens_per_gpu_s']:.3f} | {r['avg_ttft_s']:.3f} | {r['p99_itl_ms']:.3f} | {exact} |")
     text += ['', '## 验收范围', '',
-             '- DP2 必须与单卡生成全部 token 一致，页全部回收；未通过的报告保留但不能宣称性能通过。',
+             '- DP2、1P1D 必须与单卡生成全部 token 一致，页全部回收；未通过的报告保留但不能宣称性能通过。',
              '- TP2 使用相同历史下的 logits 容差检查；自由生成完整序列一致率单列。',
-             '- DP2 使用两张 GPU；不要将相对单卡的资源扩展当成每卡效率提升。',
-             '- 各模式最大驻留请求总数相同；DP 每副本上限为总上限的一半。',
-             '- 合计逻辑 KV 容量相同；TP2 按 KV heads 分片，DP 在两个完整副本间分配 KV 页。',
+             '- 1P1D 预热包含跨物理页重映射、KV 哈希一致性；正式计时关闭哈希采集。D 卡不执行 Prefill。',
+             '- PD 的第一个 token 在 P 卡算出后立即交给控制器；后续 token 的间隔包含 KV 迁移。',
+             '- PD 与 DP2 都使用两张 GPU；不要将相对单卡的资源扩展当成每卡效率提升。',
+             '- KV handoff 总耗时包含打包、两端等待、NCCL 传输和写入。发送与接收等待相互重叠，不能相加。',
+             '- 各模式最大驻留请求总数相同；DP 每副本上限为总上限的一半，PD 上限包含等待交接的请求。',
+             '- 合计逻辑 KV 容量相同；TP2 按 KV heads 分片，DP/PD 在两个完整副本间分配 KV 页。',
              '- 流式负载为真实 ShareGPT prompt 加受控到达时间，不能称为自然线上流量。P99 仅描述本次有限样本。',
              '- 这些是独立实验入口，没有验证与 AWQ/DFlash/Graph/Prefix/Chunk 同时启用。', '']
     (run_dir/'REPORT.md').write_text('\n'.join(text))
@@ -74,7 +81,7 @@ def summarize(run_dir):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--run-dir', type=Path, required=True)
-    parser.add_argument('--modes', default='single,tp2,dp2')
+    parser.add_argument('--modes', default='single,tp2,dp2,pd')
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
     run_dir = args.run_dir.resolve()
@@ -118,7 +125,7 @@ def main():
         from repro import snapshot_sources
         snapshot_sources(source)
     modes = args.modes.split(',')
-    assert len(set(modes)) == len(modes) and all(m in ('single', 'tp2', 'dp2') for m in modes)
+    assert len(set(modes)) == len(modes) and all(m in ('single', 'tp2', 'dp2', 'pd') for m in modes)
     for mode in modes:
         destination = run_dir/f'{mode}-details.json'
         assert not destination.exists(), f'Refusing to overwrite {destination}; use a new run directory'
@@ -144,14 +151,14 @@ def main():
                     write_json(destination, report)
                     print(mode, 'SAME-HISTORY NUMERICAL CHECK:', check, flush=True)
                     assert check['passed'], 'Same-history FP16 tolerance failed; results retained'
-                print(mode, 'WARMUP: Prefill, Decode, 257-token page boundary', flush=True)
+                print(mode, 'WARMUP: Prefill, Decode, 257-token page boundary and PD handoff', flush=True)
                 session.reset()
-                warm = run_load(session, warmup_case(workload), config, diagnostic=False,
+                warm = run_load(session, warmup_case(workload), config, diagnostic=(mode == 'pd'),
                                 partial_path=run_dir/f'{mode}-warmup-partial.json')
                 report['warmup'] = warm
                 if baseline:
                     warm['comparison'] = compare_tokens(baseline['warmup']['requests'], warm['requests'])
-                    if mode == 'dp2':
+                    if mode in ('dp2', 'pd'):
                         assert warm['comparison']['all_exact'], 'Warmup greedy parity failed; no formal timing run'
                 write_json(destination, report)
                 for index, case in enumerate(cases):
@@ -164,7 +171,7 @@ def main():
                     report['cases'].append(result)
                     write_json(destination, report)
                     print('RESULT:', mode, case['case'], result['metrics'], flush=True)
-                    if mode == 'dp2':
+                    if mode in ('dp2', 'pd'):
                         assert result['comparison']['all_exact'], 'Full greedy parity failed; inspect saved request token IDs'
                 report['completed'] = report['functional_pass'] = True
                 write_json(destination, report)

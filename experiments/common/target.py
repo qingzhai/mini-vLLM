@@ -5,6 +5,7 @@ PagedAttention kernel. graph_executor and graph_runtime add target Graph and
 DFlash execution externally; this base initializer does not capture graphs.
 """
 from __future__ import annotations
+import hashlib
 import importlib
 import inspect
 from pathlib import Path
@@ -171,7 +172,7 @@ class Target:
 
     def reset_counters(self):
         self.counters = dict(prefill_calls=0, decode_calls=0, prefill_query_tokens=0,
-                             decode_query_tokens=0)
+                             decode_query_tokens=0, transfer_send_bytes=0, transfer_recv_bytes=0)
 
     # 将该调用设为无梯度推理
     @torch.inference_mode()
@@ -242,9 +243,39 @@ class Target:
             # 清除本次全局前向元数据，避免影响后续调用
             reset_context()
 
+    # 把逻辑 Token 位置转换成物理槽位
+    def slots(self, pages, length):
+        # 逻辑读取长度必须能被已有页表容纳
+        assert 0 < length <= len(pages)*256
+        # 返回指定类型的元数据张量
+        return torch.tensor([pages[i//256]*256+i%256 for i in range(length)],
+                            # 用整型槽位在当前 GPU 上执行索引
+                            dtype=torch.long, device=self.device)
 
+    # 把页和页内偏移展平成槽位维度
+    def flat_cache(self):
+        # 返回共享存储的槽位视图
+        return self.cache.view(2, self.hc.num_hidden_layers, self.pages*256,
+                               # 补充把页和页内偏移展平成槽位维度的字段
+                               self.hc.num_key_value_heads//self.tp, self.hc.head_dim)
 
+    # 按逻辑次序打包全层 Prompt KV
+    def pack(self, pages, length):
+        # 这里仅迁移完整副本的 KV，不支持 TP 分片迁移
+        assert self.tp == 1
+        # 按源页表取出全层有效 Prompt KV，排成连续传输张量
+        return self.flat_cache().index_select(2, self.slots(pages, length)).contiguous()
 
+    # 按目的页表写入迁移的全层 KV
+    def unpack(self, packed, pages, length):
+        # 这里仅迁移完整副本的 KV，不支持 TP 分片迁移
+        assert self.tp == 1
+        # 检查张量形状与本轮数据一致
+        assert packed.shape == (2, self.hc.num_hidden_layers, length,
+                                # 校验迁移张量的 KV Head 与 Head Dim
+                                self.hc.num_key_value_heads, self.hc.head_dim)
+        # 按目的页表重映射写入，目的物理页号可与源不同
+        self.flat_cache().index_copy_(2, self.slots(pages, length), packed)
 
     def stats(self, rank):
         return dict(rank=rank, gpu=torch.cuda.get_device_name(self.device), tp=self.tp,
@@ -255,3 +286,5 @@ class Target:
                     counters=self.counters.copy())
 
 
+def tensor_sha(tensor):
+    return hashlib.sha256(tensor.detach().contiguous().view(torch.uint8).cpu().numpy().tobytes()).hexdigest()

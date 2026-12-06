@@ -10,7 +10,7 @@ from multiprocessing.connection import Client
 import numpy as np
 import torch
 import torch.distributed as dist
-from target import Target
+from target import Target, tensor_sha
 
 
 def probe(target, command, rank):
@@ -82,8 +82,8 @@ def main():
                             device_id=torch.device('cuda', local))
     # 设置模型计算通信组
     model_group = dist.group.WORLD
-    # DP 两卡分别持有完整模型，需要单 rank 模型组
-    if mode == 'dp2':
+    # DP 与 PD 两卡分别持有完整模型，需要单 rank 模型组
+    if mode in ('dp2', 'pd'):
         # 设置量化模块或通信分组
         groups = [dist.new_group([i], backend='nccl', timeout=timedelta(seconds=180)) for i in range(world)]
         # 完整副本只在自身模型组计算，避免被 WORLD 错误分片
@@ -95,7 +95,7 @@ def main():
     # 设置受控 Target 执行器
     target = Target(config['model_path'], local, model_group, pages)
     # 只有 TP2 才允许将模型分片到两卡
-    assert target.tp == (2 if mode == 'tp2' else 1), 'Replica group unexpectedly shards full-model DP weights'
+    assert target.tp == (2 if mode == 'tp2' else 1), 'Replica group unexpectedly shards full-model DP/PD weights'
     # 等待 GPU 工作结束，使计时和完成响应准确
     torch.cuda.synchronize()
     # 等所有卡完成模型加载后再处理控制器命令
@@ -168,6 +168,76 @@ def main():
             elif op == 'probe':
                 # 保存同历史 TP 数值探针的结果
                 result['numerical_check'] = probe(target, command, rank)
+            # 按部署模式或命令类型选择分支
+            elif op == 'send_kv':
+                # 只有 P 卡允许发送 Prompt KV
+                assert mode == 'pd' and rank == 0
+                # 设置打包计时起点
+                before_pack = time.monotonic()
+                # 设置按逻辑位置连续排列的全层 KV
+                packed = target.pack(command['block_table'], command['length'])
+                # 等待 GPU 工作结束，使计时和完成响应准确
+                torch.cuda.synchronize()
+                # 设置 KV 打包耗时
+                pack_s = time.monotonic() - before_pack
+                # 诊断开启时再做额外检查
+                if command.get('diagnostic'):
+                    # 设置 sha256
+                    result['sha256'] = tensor_sha(packed)
+                # 设置发送计时起点
+                before_send = time.monotonic()
+                # 通过 WORLD 的 NCCL 点对点发送全层 KV
+                dist.send(packed, dst=1)
+                # 等待 GPU 工作结束，使计时和完成响应准确
+                torch.cuda.synchronize()
+                # 返回发送端实际字节与打包耗时
+                result.update(bytes=packed.numel()*packed.element_size(), pack_s=pack_s,
+                              # 指定通信及等待耗时
+                              transport_wait_s=time.monotonic()-before_send)
+                # 更新发送 KV 字节数
+                target.counters['transfer_send_bytes'] += result['bytes']
+                # 移除不再需要的按逻辑位置连续排列的全层 KV
+                del packed
+            # 按部署模式或命令类型选择分支
+            elif op == 'recv_kv':
+                # 只有 D 卡允许接收 Prompt KV
+                assert mode == 'pd' and rank == 1
+                # 设置输出或迁移张量形状
+                shape = (2, target.hc.num_hidden_layers, command['length'],
+                         # 补全全层 KV 张量的 Head 维度
+                         target.hc.num_key_value_heads, target.hc.head_dim)
+                # 设置按逻辑位置连续排列的全层 KV
+                packed = torch.empty(shape, dtype=torch.float16, device=target.device)
+                # 设置接收计时起点
+                before_recv = time.monotonic()
+                # 接收 P 卡已打包的全层 KV，不重新 Prefill
+                dist.recv(packed, src=0)
+                # 等待 GPU 工作结束，使计时和完成响应准确
+                torch.cuda.synchronize()
+                # 设置接收等待耗时
+                receive_s = time.monotonic()-before_recv
+                # 设置重映射计时起点
+                before_copy = time.monotonic()
+                # 根据 D 卡物理页表写入迁移数据
+                target.unpack(packed, command['block_table'], command['length'])
+                # 等待 GPU 工作结束，使计时和完成响应准确
+                torch.cuda.synchronize()
+                # 设置写入目的页的耗时
+                unpack_s = time.monotonic()-before_copy
+                # 诊断开启时再做额外检查
+                if command.get('diagnostic'):
+                    # 设置 sha256
+                    result['sha256'] = tensor_sha(packed)
+                    # 设置 mapped_sha256
+                    result['mapped_sha256'] = tensor_sha(target.pack(command['block_table'], command['length']))
+                # 返回接收等待与目的页写入耗时
+                result.update(bytes=packed.numel()*packed.element_size(),
+                              # 指定通信及等待耗时
+                              transport_wait_s=receive_s, unpack_s=unpack_s)
+                # 更新接收 KV 字节数
+                target.counters['transfer_recv_bytes'] += result['bytes']
+                # 移除不再需要的按逻辑位置连续排列的全层 KV
+                del packed
             # 按部署模式或命令类型选择分支
             elif op == 'stats':
                 # 设置各卡统计
