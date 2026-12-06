@@ -59,7 +59,30 @@ def load_checkpoint(model,path):
     return load_tensors(model,items())
 
 
+def install_sharded_fp32_head(model):
+    from myvllm.utils import get_context
+    head=model.lm_head
+    weight=head.weight.detach().float().contiguous()
+    def forward(x):
+        context=get_context()
+        if context.is_prefill:
+            x=x[context.cu_seqlens_q[1:]-1].contiguous()
+        local=F.linear(x.float(),weight)
+        if head.tp_size>1:
+            pieces=[torch.empty_like(local) for _ in range(head.tp_size)]
+            dist.all_gather(pieces,local.contiguous())
+            local=torch.cat(pieces,dim=-1)[...,:head.num_embeddings]
+        return local
+    head.forward=forward
+    return dict(local_rows=weight.shape[0],compute_dtype='float32',extra_bytes=weight.numel()*4,collective='all_gather')
 
 
+def encode_sequence(seq):
+    # Full metadata is required by patched prepare_prefill and block properties.
+    # Stock Sequence.__getstate__ omits block_size; do not pickle Sequence itself.
+    return vars(seq).copy()
 
 
+def decode_sequence(values,cls):
+    obj=cls.__new__(cls);obj.__dict__.update(values)
+    return obj

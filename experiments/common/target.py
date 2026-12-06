@@ -1,10 +1,11 @@
-"""Common FP16 Qwen target, single-GPU execution and stable arithmetic.
+"""Common FP16 Qwen target, explicit TP group and stable arithmetic.
 
 Uses the archived MinivLLM model/layers. All phases use the existing per-query
 PagedAttention kernel. graph_executor and graph_runtime add target Graph and
 DFlash execution externally; this base initializer does not capture graphs.
 """
 from __future__ import annotations
+import importlib
 import inspect
 from pathlib import Path
 from types import MethodType
@@ -19,8 +20,39 @@ PACKAGE = Path(__file__).resolve().parent
 sys.path.insert(0, str(PACKAGE.parents[1] / 'src'))
 
 
+class ModelGroup:
+    """Scope only the repository's model collectives to its replica TP group.
+
+    torch.distributed itself stays untouched. PD KV send/recv use WORLD.
+    """
+    def __init__(self, group):
+        self.group = group
+
+    def get_world_size(self, group=None):
+        return dist.get_world_size(self.group if group is None else group)
+
+    def get_rank(self, group=None):
+        return dist.get_rank(self.group if group is None else group)
+
+    def all_reduce(self, tensor, op=dist.ReduceOp.SUM, group=None, async_op=False):
+        return dist.all_reduce(tensor, op, self.group if group is None else group, async_op)
+
+    def all_gather(self, tensor_list, tensor, group=None, async_op=False):
+        return dist.all_gather(tensor_list, tensor, self.group if group is None else group, async_op)
+
+    def gather(self, tensor, gather_list=None, dst=0, group=None, async_op=False):
+        return dist.gather(tensor, gather_list, dst, self.group if group is None else group, async_op)
+
+    def __getattr__(self, name):
+        return getattr(dist, name)
 
 
+def bind_model_group(group):
+    adapter = ModelGroup(group)
+    for name in ('myvllm.layers.linear', 'myvllm.layers.embedding_head', 'myvllm.models.qwen3'):
+        module = importlib.import_module(name)
+        module.dist = adapter
+    return adapter
 
 
 def install_arithmetic(model, group):
@@ -75,6 +107,10 @@ def install_arithmetic(model, group):
         if context.is_prefill:
             x = x[context.cu_seqlens_q[1:]-1].contiguous()
         logits = fixed_linear(x.float(), weight)
+        if head.tp_size > 1:
+            pieces = [torch.empty_like(logits) for _ in range(head.tp_size)]
+            dist.all_gather(pieces, logits.contiguous(), group=group)
+            logits = torch.cat(pieces, dim=-1)[..., :head.num_embeddings]
         return logits
     head.forward = head_forward
     expected = dict(linear=144, rms=145, activation=36, attention=36)
@@ -91,10 +127,9 @@ class Target:
         from myvllm.layers.rotary_embedding import RotaryEmbedding
         self.device = torch.device('cuda', local_rank)
         self.group = model_group
-        self.tp = dist.get_world_size(model_group)
-        self.tp_rank = dist.get_rank(model_group)
-        if self.tp != 1:
-            raise ValueError("This Target supports one GPU")
+        self.adapter = bind_model_group(model_group)
+        self.tp = self.adapter.get_world_size()
+        self.tp_rank = self.adapter.get_rank()
         self.pages = pages
         hc = AutoConfig.from_pretrained(path, local_files_only=True)
         assert hc.num_hidden_layers == 36 and not hc.tie_word_embeddings, 'This package targets Qwen3-8B'
