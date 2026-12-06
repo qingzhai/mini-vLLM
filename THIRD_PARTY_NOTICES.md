@@ -4,4 +4,5 @@
 
 - 基础引擎来自 [Wenyueh/MinivLLM](https://github.com/Wenyueh/MinivLLM)，初始检出提交 `00db3b477f33be1de91400483ae7d210c4d61868`。上游 README 说明其参考了 [Nano-vLLM](https://github.com/GeeeekExplorer/nano-vllm)。`src/myvllm` 含上游实现和本项目阶段性修改，不能把它们全部描述成从零独立实现。
 - Qwen3 模型与 tokenizer 来自 [Qwen](https://huggingface.co/Qwen)。模型、tokenizer 和数据集遵循各自许可证，本仓库不分发权重。
+- ShareGPT 派生负载来自 [heka-ai/sharegpt-english-10k-vllm-serving-benchmark](https://huggingface.co/datasets/heka-ai/sharegpt-english-10k-vllm-serving-benchmark)，revision `854a6eb3c310f07f9e8b269a735bf6fe547e543d`。仓库保留样本 ID、行号和 token 哈希，原始对话和输入 token 数据由准备脚本在本地生成。`data/sharegpt-reference` 保留模型生成的参考输出 token 与验证元数据。
 

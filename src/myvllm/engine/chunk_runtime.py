@@ -98,6 +98,9 @@ def chunked_step(engine):
         processed += end - seq._scheduled_start
         # 设置已经计算的位置数
         seq.num_computed_tokens = end
+        # Partial prompts must publish ONLY pages whose KV is already written.
+        # 只发布本轮真正写完的完整页
+        engine.scheduler.block_manager.mark_computed(seq, computed_tokens=end)
         # Prompt 尚未全部计算，只更新 KV 而不提交输出
         if seq._scheduled_prefill and end < len(seq):
             # 部分 Prefill 只能返回不采样哨兵，不能新增输出

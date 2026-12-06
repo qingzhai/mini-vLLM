@@ -51,6 +51,12 @@ class LLMEngine:
             block_size=config.get("block_size", 256),
             eos=config.get("eos", 50256)
         )
+        # prefix_scope_v1: Qwen3 single-GPU path implemented here.
+        self.scheduler.block_manager.enable_prefix_caching = (
+            config.get('enable_prefix_caching', True)
+            and config.get('world_size', 1) == 1
+            and self.model_runner.model.__class__.__name__ == 'Qwen3ForCausalLM'
+        )
         # chunk_scheduler_install_v1
         if config.get("enable_chunked_prefill", False):
             assert config.get("world_size", 1) == 1, "Chunk path currently supports one GPU"
@@ -99,6 +105,11 @@ class LLMEngine:
             # 设置模型或请求输出
             outputs = outputs.cpu().tolist()
         # postprocess the outputs
+        # publish_computed_prefix_v1
+        # 逐个处理computed_seq
+        for computed_seq in scheduled_sequences:
+            # 前向结束后才能发布完整前缀页
+            self.scheduler.block_manager.mark_computed(computed_seq)
         # 提交真实输出并回收已完成请求的页引用
         self.scheduler.postprocess(scheduled_sequences, outputs)
 

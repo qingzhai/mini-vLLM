@@ -200,8 +200,10 @@ def main():
     def save():
         report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2))
 
-    def set_mode(chunk, decode_first):
+    def set_mode(chunk, decode_first, caching=False):
         assert scheduler.is_finished()
+        manager.clear_cache()
+        manager.enable_prefix_caching = caching
         scheduler.chunk_size = chunk
         scheduler.decode_first = decode_first
         scheduler.trace.clear()
@@ -352,14 +354,44 @@ def main():
             sampler.audit_logits.clear()
     assert greedy_pass, "Full/chunk greedy outputs differ; teacher-forced diagnostics saved, do not claim correctness passed"
 
+    print("Combined prefix-cache + chunked-prefill check", flush=True)
+    set_mode(64, True, caching=True)
+
+    def single(ids):
+        assert scheduler.is_finished()
+        seq = Sequence(token_ids=ids, block_size=256, sampling_params=params)
+        scheduler.add_sequence(seq)
+        while not scheduler.is_finished():
+            engine.step()
+        return seq.completion_token_ids.copy()
+
+    seed = single(inputs[2])
+    scheduler.trace.clear()
+    before = manager.stats["cache_hit_tokens"]
+    repeated = single(inputs[2])
+    cached = manager.stats["cache_hit_tokens"] - before
+    trace = json.loads(json.dumps(scheduler.trace))
+    prefills = [x for e in trace for x in e["items"] if x["phase"] == "prefill"]
+    combined = dict(cached_tokens=cached, prefill_chunks=len(prefills),
+                    first_chunk_start=prefills[0]["start"],
+                    greedy_tokens_match=seed == repeated,
+                    free_pages=len(manager.free_block_ids), total_pages=len(manager.blocks),
+                    trace=trace)
+    report["combined"] = combined
+    save()
+    assert cached >= 256 and combined["first_chunk_start"] == cached
+    assert len(prefills) >= 2 and seed == repeated
+    assert not manager.used_block_ids and combined["free_pages"] == combined["total_pages"]
     report["validation"] = dict(previous_bf16_greedy_discrepancy_resolved=False,
                                  tested_configuration=tag,
                                  no_intermediate_prefill_sampling=True,
                                  mixed_batches_observed=True,
                                  four_greedy_sequences_match=True,
+                                 combined_prefix_chunk_check_pass=True,
                                  all_kv_pages_released=True,
                                  prior_logits_numerical_issue_resolved=False)
     save()
+    print("COMBINED CHECK:", {k: v for k, v in combined.items() if k != "trace"}, flush=True)
     print("\n" + csv_path.read_text(), flush=True)
     print("PRECISION CONFIG FUNCTIONAL CHECKS PASS:", tag, flush=True)
     print("Details:", report_path, flush=True)
