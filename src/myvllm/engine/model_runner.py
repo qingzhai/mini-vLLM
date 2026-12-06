@@ -431,29 +431,114 @@ class ModelRunner:
     @torch.inference_mode()
     # 按阶段选择 Eager 或普通 Decode 图
     def run_model(self, input_ids: torch.Tensor, is_prefill: bool) -> torch.Tensor:
+        # Prefill 或显式 Eager 配置直接执行前向
         if is_prefill or self.enforce_eager:
-            # For varlen prefill, keep input_ids as 1D (concatenated tokens)
-            # Do NOT unsqueeze - flash_attn_varlen_func expects 1D input with cu_seqlens
-            hidden_states = self.model(input_ids)
-            logits = self.model.compute_logits(hidden_states)
-        else:
-            bs = input_ids.size(0)
-            context = get_context()
+            # 返回本次计算结果
+            return self.model.compute_logits(self.model(input_ids))
 
-            # finds smallest captured graph that fits the batch size
-            graph = self.graphs[next(bs_ for bs_ in self.graphs.keys() if bs_ >= bs)]
-            vars = self.graph_vars
-            # copy input data into graph variables
-            vars['input_ids'][:bs].copy_(input_ids)
-            vars['slot_mapping'][:bs].fill_(-1)
-            vars['slot_mapping'][:bs].copy_(context.slot_mapping)
-            vars["context_lens"].zero_()
-            vars['context_lens'][:bs].copy_(context.context_lens)
-            vars["block_tables"][:bs, :context.block_tables.size(1)] = context.block_tables
-            # replay the graph
-            graph.replay()
-            logits = self.model.compute_logits(vars['outputs'][:bs])
+        # 设置当前批大小
+        bs = input_ids.size(0)
+        # 检查是否可使用相应 Graph
+        if bs not in self.graphs:
+            # 状态不满足要求时立即报错
+            raise ValueError(f"No CUDA Graph captured for batch={bs}")
 
+        # 设置当前前向元数据
+        context = get_context()
+        # 设置固定地址张量
+        buffers = self.graph_vars
+        # 设置页表固定宽度
+        width = context.block_tables.size(1)
+        # 检查页表固定宽度是否满足本分支条件
+        if width > buffers["block_tables"].size(1):
+            # 状态不满足要求时立即报错
+            raise ValueError("Sequence exceeds CUDA Graph block-table capacity")
+
+        # 首次遇到某个 batch 和块表宽度时，顺带比较 eager 结果。
+        # 设置本次 Graph 诊断键
+        check_key = (bs, width)
+        # 设置是否首次检查此形状
+        need_check = check_key not in self._graph_checked
+        # 先将Eager 参考结果设为空
+        expected = None
+        # 诊断开启时再做额外检查
+        if need_check:
+            # 首次检查此形状时计算 Eager 参考词表分数
+            expected = self.model.compute_logits(
+                # 计算 Eager 模型特征
+                self.model(input_ids)
+            # 复制参考结果，防止后续缓冲复用
+            ).clone()
+
+        # 更新静态地址中的输入 Token
+        buffers["input_ids"][:bs].copy_(input_ids)
+        # 更新新 KV 的物理写入位置
+        buffers["slot_mapping"][:bs].copy_(context.slot_mapping)
+        # 更新每请求当前有效历史长度
+        buffers["context_lens"][:bs].copy_(context.context_lens)
+        # 先清除旧页表尾部，避免残留有效页号
+        buffers["block_tables"][:bs].fill_(-1)
+        # 将新内容写入现有张量存储
+        buffers["block_tables"][:bs, :width].copy_(
+            # 把当前请求页表写入静态缓冲
+            context.block_tables
+        # 结束当前调用或分组
+        )
+
+        # 重放已捕获的模型计算，不复用旧答案
+        self.graphs[bs].replay()
+        # 设置词表分数
+        logits = self.model.compute_logits(buffers["outputs"][:bs])
+
+        # 诊断开启时再做额外检查
+        if need_check:
+            # graph_diagnostic_v2
+            # 设置数值差异
+            delta = (logits.float() - expected.float()).abs()
+            # 输出本轮进度或诊断信息
+            print("GRAPH DIAGNOSTIC:", {
+                # 补充当前字段或错误说明
+                "batch": bs,
+                # 补充当前字段或错误说明
+                "table_width": width,
+                # 补充当前字段或错误说明
+                "graph_finite": bool(torch.isfinite(logits).all().item()),
+                # 补充当前字段或错误说明
+                "eager_finite": bool(torch.isfinite(expected).all().item()),
+                # 补充当前字段或错误说明
+                "max_abs": delta.max().item(),
+                # 补充当前字段或错误说明
+                "mean_abs": delta.mean().item(),
+                # 补充当前字段或错误说明
+                "top1_match": bool(
+                    # 比较各行词表 argmax 是否一致
+                    (logits.argmax(-1) == expected.argmax(-1)).all().item()
+                # 结束当前分组参数
+                ),
+            # 打印诊断信息并立即刷新输出
+            }, flush=True)
+            # 按普通引擎原有容差检查图与 Eager 结果
+            torch.testing.assert_close(
+                # 按此普通引擎路径既定容差比较 Logits
+                logits, expected, rtol=1e-2, atol=5e-2
+            # 结束当前调用或分组
+            )
+            # 设置最大绝对误差
+            error = (logits.float() - expected.float()).abs().max().item()
+            # 输出本轮进度或诊断信息
+            print(
+                # 报告普通 Decode 图已通过本次形状检查
+                f"CUDA GRAPH CHECK PASS: batch={bs}, "
+                # 报告页表宽度与最大数值差异
+                f"table_width={width}, max_abs={error:.6f}",
+                # 立即刷新诊断输出
+                flush=True,
+            # 结束当前调用或分组
+            )
+            # 把当前元素加入集合
+            self._graph_checked.add(check_key)
+
+        # 返回完整词表的预测分数
         return logits
 
 
@@ -494,58 +579,80 @@ class ModelRunner:
     # (later use graph.replay() to run the captured graph)
     @torch.inference_mode()
     def capture_cudagraph(self) -> None:
-        max_bs = self.config['max_num_seqs']
-        max_len = self.config['max_model_length']
-        max_num_blocks = math.ceil(max_len / self.block_size)
-        # for decoding, input is always of shape (batch_size, 1)
-        input_ids = torch.zeros(max_bs, dtype=torch.long, device=f'cuda:{self.rank}')
-        # for paged attention
-        # where to write new KV values in the cache
-        slot_mapping = torch.zeros(max_bs, dtype=torch.long, device=f'cuda:{self.rank}')
-        # how many tokens each sequence has processed
-        context_lens = torch.zeros(max_bs, dtype=torch.long, device=f'cuda:{self.rank}')
-        # where to read KV values in the cache
-        block_tables = torch.zeros(max_bs, max_num_blocks, dtype=torch.int32, device=f'cuda:{self.rank}')
-        # output logits
-        outputs = torch.zeros(max_bs, self.config['vocab_size'], device=f'cuda:{self.rank}')
+        max_bs = int(self.config.get(
+            "max_num_sequences",
+            self.config.get("max_num_seqs", 8),
+        ))
+        if not 1 <= max_bs <= 16:
+            raise ValueError("This implementation captures batch sizes 1 through 16")
 
-        # graphs to be captured for different batch sizes
-        batch_sizes = [1, 2, 4, 8] + list(range(16, max_bs + 1, 16))
+        max_len = int(self.config["max_model_length"])
+        max_blocks = math.ceil(max_len / self.block_size)
+        device = f"cuda:{self.rank}"
+        dtype = next(self.model.parameters()).dtype
+        self.model.eval()
+
+        buffers = {
+            "input_ids": torch.zeros(
+                max_bs, dtype=torch.long, device=device
+            ),
+            # 捕获时不写真实 KV Cache。
+            "slot_mapping": torch.full(
+                (max_bs,), -1, dtype=torch.long, device=device
+            ),
+            # 使用有效位置，避免空 attention 和 position=-1。
+            "context_lens": torch.ones(
+                max_bs, dtype=torch.long, device=device
+            ),
+            "block_tables": torch.zeros(
+                max_bs, max_blocks, dtype=torch.int32, device=device
+            ),
+            # model() 返回 hidden states，维度不是 vocab_size。
+            "outputs": torch.empty(
+                max_bs, self.config["hidden_size"],
+                dtype=dtype, device=device,
+            ),
+        }
+
         self.graphs = {}
-        graph_pool = None
+        self.graph_vars = buffers
+        self._graph_checked = set()
+        warmup_stream = torch.cuda.Stream(device=self.rank)
 
-        for batch_size in reversed(batch_sizes):
-            graph = torch.cuda.CUDAGraph()
+        # 捕获每个 batch，尾批也能直接使用对应图。
+        for bs in range(max_bs, 0, -1):
             set_context(
                 is_prefill=False,
                 cu_seqlens_q=None,
                 cu_seqlens_k=None,
                 max_seqlen_q=0,
                 max_seqlen_k=0,
-                slot_mapping=slot_mapping[:batch_size],
-                context_lens=context_lens[:batch_size],
-                block_tables=block_tables[:batch_size],
+                slot_mapping=buffers["slot_mapping"][:bs],
+                context_lens=buffers["context_lens"][:bs],
+                block_tables=buffers["block_tables"][:bs],
             )
-            outputs[:batch_size] = self.model(input_ids[:batch_size])
+            try:
+                # 在捕获外完成编译和预热。
+                warmup_stream.wait_stream(torch.cuda.current_stream())
+                with torch.cuda.stream(warmup_stream):
+                    for _ in range(3):
+                        buffers["outputs"][:bs].copy_(
+                            self.model(buffers["input_ids"][:bs])
+                        )
+                torch.cuda.current_stream().wait_stream(warmup_stream)
+                torch.cuda.synchronize()
 
-            with torch.cuda.graph(graph, graph_pool):
-                outputs[:batch_size] = self.model(input_ids[:batch_size])
-                if graph_pool is None:
-                    graph_pool = graph.pool()
-            # store the captured graph
-            self.graphs[batch_size] = graph
+                graph = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(graph):
+                    buffers["outputs"][:bs].copy_(
+                        self.model(buffers["input_ids"][:bs])
+                    )
+                self.graphs[bs] = graph
+                torch.cuda.synchronize()
+                print(f"CUDA Graph captured: batch={bs}", flush=True)
+            finally:
+                reset_context()
 
-            # make sure that the capture is done before resetting and next capture
-            torch.cuda.synchronize()
-            reset_context()
-
-        self.graph_vars = dict(
-            input_ids=input_ids,
-            slot_mapping=slot_mapping,
-            context_lens=context_lens,
-            block_tables=block_tables,
-            outputs=outputs,
-        )
     def run_chunked(self, seqs):
         from myvllm.engine.chunk_runtime import run_chunked
         return run_chunked(self, seqs)
