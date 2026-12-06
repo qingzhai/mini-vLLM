@@ -93,6 +93,9 @@ def _worker(config, algorithm):
         raise ValueError('Official EAGLE3 cache update requires a single draft layer')
     if algorithm == 'dflash' and (model.markov_head is not None or model.confidence_head is not None):
         raise ValueError('DFlash checkpoint unexpectedly enables DSpark heads')
+    if algorithm == 'dspark' and (model.markov_head is None or model.confidence_head is None):
+        raise ValueError('DSpark checkpoint must have Markov and confidence heads')
+    original_confidence = getattr(model, 'confidence_head', None)
     folder = Path(config['output'])
     workload = read_json(Path(config['lock']).parent / 'workload.json')
     props = torch.cuda.get_device_properties(0)
@@ -148,8 +151,12 @@ def _worker(config, algorithm):
         try:
             if mode == 'ar':
                 return generate_ar(ids, count)
+            if algorithm == 'dspark':
+                model.confidence_head = None
             return evaluator.generate_one_sample(input_ids=ids, stop_token_ids=None)
         finally:
+            if algorithm == 'dspark':
+                model.confidence_head = original_confidence
             if native:
                 evaluator.target_model.release_cache()
 

@@ -14,11 +14,13 @@ MODEL_REPOS = {
     'target': 'Qwen/Qwen3-8B',
     'eagle3': 'deepseek-ai/eagle3_qwen3_8b_ttt7',
     'dflash': 'deepseek-ai/dflash_qwen3_8b_block7',
+    'dspark': 'deepseek-ai/dspark_qwen3_8b_block7',
 }
 DATASETS = ('gsm8k', 'humaneval', 'mt-bench')
 MODES = {
     'eagle3': ('ar', 'eagle3'),
     'dflash': ('ar', 'dflash'),
+    'dspark': ('ar', 'dspark_markov_only'),
 }
 
 
