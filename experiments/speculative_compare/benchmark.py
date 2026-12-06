@@ -46,6 +46,20 @@ def validate_inputs(lock_path):
 
 
 def worker(config, algorithm):
+    if config.get('target_backend', 'hf') == 'legacy_minivllm':
+        sys.path.insert(0, read_json(config['lock'])['source'])
+        import torch.distributed as dist
+        from deepspec.eval import base_evaluator
+        from legacy_target import legacy_arithmetic_context
+        original_factory = base_evaluator.DynamicCache
+        already_initialized = dist.is_initialized()
+        try:
+            with legacy_arithmetic_context():
+                return _worker(config, algorithm)
+        finally:
+            base_evaluator.DynamicCache = original_factory
+            if not already_initialized and dist.is_initialized():
+                dist.destroy_process_group()
     return _worker(config, algorithm)
 
 
@@ -77,10 +91,28 @@ def _worker(config, algorithm):
         draft_name_or_path=lock['models'][algorithm]['path'], max_new_tokens=config['max_new_tokens'],
         temperature=0.0, confidence_threshold=0.0, tensorboard_dir=None, step=None)
     evaluator.device = torch.device('cuda:0')
-    native = False
-    evaluator.target_model, evaluator.draft_model, evaluator.tokenizer = evaluator.build_models()
-    backbone_precision = configure_target_backbone(evaluator.target_model, config.get('target_backbone', 'checkpoint'))
-    target_precision = configure_target_head(evaluator.target_model, config.get('target_head', 'checkpoint'))
+    native = config.get('target_backend', 'hf') == 'legacy_minivllm'
+    if native:
+        from transformers import AutoTokenizer
+        from deepspec.eval import base_evaluator
+        from legacy_target import LegacyTarget
+        evaluator.draft_model = cls.draft_model_cls.from_pretrained(lock['models'][algorithm]['path'],
+            dtype=torch.bfloat16, attn_implementation=cls.EVAL_ATTN_IMPLEMENTATION,
+            local_files_only=True).to(evaluator.device).eval()
+        evaluator.target_model = LegacyTarget(lock['models']['target']['path'],
+            evaluator.draft_model.target_layer_ids, config['output'], algorithm,
+            logit_diagnostics=config.get('target_logit_diagnostics', False))
+        evaluator.tokenizer = AutoTokenizer.from_pretrained(lock['models']['target']['path'], local_files_only=True)
+        base_evaluator.assert_no_final_target_layer(evaluator.target_model, evaluator.draft_model.target_layer_ids)
+        # 只替换官方生成函数内的 Target cache factory；Draft 模块自己的 DynamicCache 不变。
+        base_evaluator.DynamicCache = evaluator.target_model.new_cache
+        backbone_precision = dict(requested='fp16', backbone_dtype='torch.float16',
+            loader='Archived strict loader into FP16 Target', checkpoint_files_modified=False)
+        target_precision = evaluator.target_model.precision_record()
+    else:
+        evaluator.target_model, evaluator.draft_model, evaluator.tokenizer = evaluator.build_models()
+        backbone_precision = configure_target_backbone(evaluator.target_model, config.get('target_backbone', 'checkpoint'))
+        target_precision = configure_target_head(evaluator.target_model, config.get('target_head', 'checkpoint'))
     feature_bridge = (install_draft_feature_bridge(evaluator.draft_model)
                       if config.get('target_backbone') == 'fp16' else None)
     print('TARGET PRECISION:', target_precision, flush=True)
@@ -325,7 +357,7 @@ def main():
     parser.add_argument('--warmup-tokens', type=int, default=32)
     parser.add_argument('--target-head', choices=('checkpoint', 'fp32'), default='checkpoint')
     parser.add_argument('--target-backbone', choices=('checkpoint', 'fp16'), default='checkpoint')
-    parser.add_argument('--target-backend', choices=('hf',), default='hf')
+    parser.add_argument('--target-backend', choices=('hf', 'legacy_minivllm'), default='hf')
     parser.add_argument('--target-logit-diagnostics', action='store_true')
     parser.add_argument('--full-fp16-reduction', action='store_true')
     parser.add_argument('--full-bf16-reduction', action='store_true')
