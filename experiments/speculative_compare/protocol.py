@@ -12,9 +12,11 @@ import subprocess
 DEEPSPEC_COMMIT = '005e03b81cec38b7da6399833d609ee89a2587f2'
 MODEL_REPOS = {
     'target': 'Qwen/Qwen3-8B',
+    'eagle3': 'deepseek-ai/eagle3_qwen3_8b_ttt7',
 }
 DATASETS = ('gsm8k', 'humaneval', 'mt-bench')
 MODES = {
+    'eagle3': ('ar', 'eagle3'),
 }
 
 
