@@ -15,13 +15,12 @@ class LayerNorm(torch.nn.Module):
 
     @torch.compile
     def rms_forward(self, x: torch.Tensor) -> torch.Tensor:
-        # RMSNorm(x) = (x / sqrt(mean(x²) + ε)) ⊙ γ
-
-        variance = x.pow(2).mean(dim=-1, keepdim=True) + self.eps
-        sqrt_variance = variance.sqrt()
-        x_norm = (x / sqrt_variance * self.weight)
-
-        return x_norm
+        # rms_fp32_v1: follow Transformers Qwen3RMSNorm arithmetic and cast order.
+        input_dtype = x.dtype
+        values = x.to(torch.float32)
+        variance = values.pow(2).mean(dim=-1, keepdim=True)
+        normalized = values * torch.rsqrt(variance + self.eps)
+        return self.weight * normalized.to(input_dtype)
 
     def residual_rms_forward(self, x: torch.Tensor, residual: torch.Tensor) -> torch.Tensor:
         x = x + residual

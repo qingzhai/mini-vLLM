@@ -452,6 +452,8 @@ def paged_attention_decode(
     return output
 
 
+from myvllm.layers.mixed_attention import mixed_paged_prefill as paged_prefix_prefill
+
 class Attention(nn.Module):
     def __init__(
         self,
@@ -497,8 +499,15 @@ class Attention(nn.Module):
             if cu_seqlens is None:
                 raise ValueError("cu_seqlens_q must be provided for varlen attention")
             
-            o = flash_attention_prefill(q, k, v, cu_seqlens, scale, 
-                                        self.num_heads, self.num_kv_heads, self.head_dim)
+            # prefix_attention_dispatch_v1
+            if context.block_tables is not None:
+                o = paged_prefix_prefill(
+                    q, k_cache, v_cache, context, scale,
+                    self.num_heads, self.num_kv_heads, self.head_dim, self.block_size,
+                )
+            else:
+                o = flash_attention_prefill(q, k, v, cu_seqlens, scale, 
+                                            self.num_heads, self.num_kv_heads, self.head_dim)
             # Output: (total_tokens, num_heads, head_dim) -> (total_tokens, num_heads * head_dim)
             return o.reshape(o.shape[0], self.num_heads * self.head_dim)
         else:

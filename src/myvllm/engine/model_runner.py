@@ -12,6 +12,11 @@ from myvllm.layers.sampler import SamplerLayer
 from myvllm.engine.sequence import Sequence
 from myvllm.utils import *
 
+# graph_compile_limits_v2
+import torch._dynamo.config as dynamo_config
+dynamo_config.recompile_limit = 64
+dynamo_config.accumulated_recompile_limit = 256
+
 class ModelRunner:
     def __init__(self, config: dict, rank: int, event: Event | list[Event]):
         self.config = config
@@ -30,7 +35,7 @@ class ModelRunner:
         path_str = self.config['model_name_or_path']
         model_name = Path(path_str).name
         match model_name:
-            case 'Qwen3-0.6B':
+            case "Qwen3-0.6B" | "Qwen3-8B":
                 self.model = Qwen3ForCausalLM(
                     vocab_size=config['vocab_size'],
                     hidden_size=config['hidden_size'],
@@ -262,95 +267,169 @@ class ModelRunner:
     #               │  │  └──── end of seq2 (position 5)
     #               │  └─────── end of seq1 (position 3)
     #               └────────── start (position 0)
-    def prepare_prefill(self, seqs: list[Sequence]) -> torch.Tensor:
-        # length: sum of all input_ids after prefix cache
-        input_ids = []
-        # length: sum of all input_ids after prefix cache
-        slot_mappings = []
-        # length: num_seqs
-        seqlens_q = []
-        # length: num_seqs
-        seqlens_k = []
-        # length: num_seqs + 1
-        cu_seqlens_q = [0]
-        # length: num_seqs + 1
-        cu_seqlens_k = [0]
-        # block_tables: num_seqs x num_blocks (padded)
-        block_tables = []
+    # 把本轮窗口展平并构造 KV 元数据
+    def prepare_prefill(self, seqs):
+        # chunk_prepare_v1: exact scheduled Q window, independent of page boundaries.
+        # 设置本轮输入 ID、KV 写入槽位、各请求 Query 长度、各请求历史终点
+        input_ids, slots, qlens, klens = [], [], [], []
+        # 设置 Query 累计偏移、历史长度累计偏移
+        cu_q, cu_k = [0], [0]
+        # 设置是否需要读取已缓存前缀
+        has_history = False
+        # 逐个处理请求
         for seq in seqs:
-            token_ids = seq.token_ids
-            num_cached_tokens = seq.num_cached_tokens
-            input_ids.extend(token_ids[num_cached_tokens:])
-            seqlens_q.append(len(token_ids) - num_cached_tokens)
-            seqlens_k.append(len(token_ids))
-            cu_seqlens_q.append(cu_seqlens_q[-1] + seqlens_q[-1])
-            cu_seqlens_k.append(cu_seqlens_k[-1] + seqlens_k[-1])
+            # 有分块窗口时用窗口起点，否则跳过缓存前缀
+            start = getattr(seq, "_scheduled_start", seq.num_cached_tokens)
+            # 有分块窗口时用窗口终点，否则处理到序列末尾
+            end = getattr(seq, "_scheduled_end", len(seq))
+            # 本轮窗口必须是请求内的非空区间
+            assert 0 <= start < end <= len(seq)
+            # 设置是否需要读取已缓存前缀
+            has_history = has_history or start > 0
+            # 只打包本次尚待计算的 Token
+            input_ids.extend(seq.token_ids[start:end])
+            # 向各请求 Query 长度追加本次内容
+            qlens.append(end - start)
+            # 向各请求历史终点追加本次内容
+            klens.append(end)
+            # 用累计 Query 数标记不同请求的边界
+            cu_q.append(cu_q[-1] + end - start)
+            # 记录包含缓存前缀的完整历史长度
+            cu_k.append(cu_k[-1] + end)
+            # 只有页表已分配时才登记物理写入槽
             if seq.block_table:
-                for i, block_id in enumerate(seq.block_table[seq.num_cached_blocks:]):
-                    if seq.num_cached_blocks + i != seq.num_blocks - 1:
-                        slot_mappings.extend(list(range(block_id * self.block_size, (block_id+1) * self.block_size)))
-                    else:
-                        slot_mappings.extend(list(range(block_id * self.block_size, block_id * self.block_size + seq.last_block_num_tokens)))
-        if cu_seqlens_q[-1] < cu_seqlens_k[-1]:
-            # pad block_tables
-            all_block_tables = [seq.block_table for seq in seqs]
-            max_num_blocks = max(len(bt) for bt in all_block_tables)
-            for i, seq in enumerate(seqs):
-                block_table = seq.block_table + [-1]*(max_num_blocks - len(seq.block_table))
-                block_tables.append(block_table)
-        input_ids = torch.tensor(input_ids, dtype=torch.long, pin_memory=True).cuda(non_blocking=True)
-        slot_mapping_tensor = torch.tensor(slot_mappings, dtype=torch.long, pin_memory=True).cuda(non_blocking=True)
+                # 逐个处理绝对 Token 位置
+                for position in range(start, end):
+                    # 根据逻辑页索引找到物理页号
+                    physical = seq.block_table[position // self.block_size]
+                    # 物理页号乘页长，再加页内偏移得到写入槽
+                    slots.append(physical * self.block_size + position % self.block_size)
 
-        set_context(
-            is_prefill=True,
-            cu_seqlens_q=torch.tensor(cu_seqlens_q, dtype=torch.int32, pin_memory=True).cuda(non_blocking=True),
-            cu_seqlens_k=torch.tensor(cu_seqlens_k, dtype=torch.int32, pin_memory=True).cuda(non_blocking=True),
-            max_seqlen_q=max(seqlens_q),
-            max_seqlen_k=max(seqlens_k),
-            slot_mapping=slot_mapping_tensor,
-            context_lens=None,
-            block_tables=torch.tensor(block_tables, dtype=torch.int32, pin_memory=True).cuda(non_blocking=True) if block_tables else None,
-        )
-        return input_ids
+        # 把元数据转换成指定设备张量
+        def tensor(values, dtype):
+            # 返回本次计算结果
+            return torch.tensor(values, dtype=dtype, device="cpu", pin_memory=True).to(
+                # 补充当前字段或错误说明
+                f"cuda:{self.rank}", non_blocking=True)
+
+        # 先将各 Query 的页表设为空
+        tables = None
+        # 已有前缀 KV 时需要提供历史物理页表
+        if has_history:
+            # 任一请求有缓存历史时，整批都必须有页表
+            assert all(seq.block_table for seq in seqs)
+            # 设置页表固定宽度
+            width = max(len(seq.block_table) for seq in seqs)
+            # 设置各 Query 的页表
+            tables = tensor([seq.block_table + [-1] * (width - len(seq.block_table))
+                             # 将前述构造应用到每个元素
+                             for seq in seqs], torch.int32)
+        # 把本轮 KV 地址与有效长度传给模型
+        set_context(is_prefill=True,
+                    # 记录各请求在展平 Query 中的边界
+                    cu_seqlens_q=tensor(cu_q, torch.int32),
+                    # 记录各请求包含缓存前缀的历史终点
+                    cu_seqlens_k=tensor(cu_k, torch.int32),
+                    # 传入本批最长 Query 和历史长度
+                    max_seqlen_q=max(qlens), max_seqlen_k=max(klens),
+                    # 指定各输入位置的 KV 写入槽
+                    slot_mapping=tensor(slots, torch.long),
+                    # 指定有效历史长度
+                    context_lens=None, block_tables=tables)
+        # mixed_decode_metadata_v1: Q=1 Decode rows use the ordinary Decode kernel.
+        # 设置混合批次中的 Decode 请求索引
+        decode_ids = [i for i, seq in enumerate(seqs)
+                      # 仅筛选调度器标记为 Decode 的请求
+                      if not getattr(seq, "_scheduled_prefill", True)]
+        # 混合批次确实含 Decode 时补充其读取元数据
+        if decode_ids:
+            # 混合批次中的 Decode 请求必须各占一行
+            assert all(qlens[i] == 1 for i in decode_ids)
+            # 导入 get_context 所需接口
+            from myvllm.utils import get_context
+            # 设置当前前向元数据
+            context = get_context()
+            # 检查页数量、容量或所有权约束
+            assert context.block_tables is not None
+            # 设置 context.chunk_decode_query_indices
+            context.chunk_decode_query_indices = tensor([cu_q[i] for i in decode_ids], torch.long)
+            # 设置 context.chunk_decode_block_tables
+            context.chunk_decode_block_tables = context.block_tables.index_select(
+                # 按 Decode 请求索引抽取对应页表行
+                0, tensor(decode_ids, torch.long))
+            # 设置 context.chunk_decode_context_lens
+            context.chunk_decode_context_lens = tensor([klens[i] for i in decode_ids], torch.int32)
+        # 返回指定类型的元数据张量
+        return tensor(input_ids, torch.long)
 
 
     # prepare input data for decoding
+    # 为每请求的末尾 Token 准备元数据
     def prepare_decode(self, seqs: list[Sequence]) -> torch.Tensor:
+        # 初始化本轮输入 ID
         input_ids = []
+        # 初始化有效历史长度
         context_lens = []   
+        # 初始化本轮 KV 写入位置
         slot_mappings = []  
+        # 初始化逐请求或逐 Query 物理页表
         block_tables = []
+        # 逐个处理请求
         for seq in seqs:
+            # 普通 Decode 每请求只输入末尾待计算 Token
             input_ids.append(seq.last_token)
+            # 本轮 Attention 可以看到当前 Token 在内的全部历史
             context_lens.append(len(seq))
+            # 向本轮 KV 写入位置追加本次内容
             slot_mappings.append(seq.block_table[-1] * self.block_size + seq.last_block_num_tokens - 1)
+        # 设置所有请求的页表
         all_block_tables = [seq.block_table for seq in seqs]
+        # 设置本批次最长页表
         max_num_blocks = max(len(bt) for bt in all_block_tables)
+        # 逐个处理i、请求
         for i, seq in enumerate(seqs):
+            # 用无效页号补齐批次页表宽度
             block_table = seq.block_table + [-1]*(max_num_blocks - len(seq.block_table))
+            # 向逐请求或逐 Query 物理页表追加本次内容
             block_tables.append(block_table)
+        # 设置本轮输入 ID
         input_ids = torch.tensor(input_ids, dtype=torch.long, pin_memory=True).cuda(non_blocking=True)
+        # 把本轮 KV 地址与有效长度传给模型
         set_context(
+            # 指定是否包含 Prefill
             is_prefill=False,
+            # 单 Token Decode 不需要变长 Query 累计边界
             cu_seqlens_q=None,
+            # 历史有效长度改由 context_lens 提供
             cu_seqlens_k=None,
+            # 此路径不使用 Prefill 的最大 Query 参数
             max_seqlen_q=0,
+            # 此路径不使用 Prefill 的最大历史参数
             max_seqlen_k=0,
+            # 指定各输入位置的 KV 写入槽
             slot_mapping=torch.tensor(slot_mappings, dtype=torch.long, pin_memory=True).cuda(non_blocking=True),
+            # 指定有效历史长度
             context_lens=torch.tensor(context_lens, dtype=torch.long, pin_memory=True).cuda(non_blocking=True),
+            # 指定逐请求或逐 Query 物理页表
             block_tables=torch.tensor(block_tables, dtype=torch.int32, pin_memory=True).cuda(non_blocking=True) if block_tables else None,
+        # 结束当前调用或分组
         )
+        # 返回本轮输入 ID
         return input_ids    
 
     # prepare the temperature
+    # 构造采样温度张量
     def prepare_sample(self, seqs: list[Sequence]) -> None:
+        # 返回本次计算结果
         return torch.tensor([seq.temperature for seq in seqs], dtype=torch.float32, pin_memory=True).cuda(non_blocking=True)
 
     # when prefilling, directly compute model forward + logits
     # when decoding, use cuda graph execution to speed up
     # allocate input_ids, positions, slot_mapping, context_lens, block_tables, outputs
     # into graph_variable, and then replay the graph
+    # 将该调用设为无梯度推理
     @torch.inference_mode()
+    # 按阶段选择 Eager 或普通 Decode 图
     def run_model(self, input_ids: torch.Tensor, is_prefill: bool) -> torch.Tensor:
         if is_prefill or self.enforce_eager:
             # For varlen prefill, keep input_ids as 1D (concatenated tokens)
@@ -383,17 +462,28 @@ class ModelRunner:
     # run model
     # sample logits
     # reset context
+    # 执行前向并返回本次结果
     def run(self, seqs: list[Sequence], is_prefill: bool) -> list[int]:
+        # 按 Prefill 或 Decode 选择处理方式
         if is_prefill:
+            # 设置本轮输入 ID
             input_ids = self.prepare_prefill(seqs)
+        # 处理上述条件不成立的情况
         else:
+            # 设置本轮输入 ID
             input_ids = self.prepare_decode(seqs)
+        # 设置词表分数
         logits = self.run_model(input_ids, is_prefill)
         # only sample when rank == 0
+        # 先将完整逻辑 Token 序列设为空
         token_ids = None
+        # 普通引擎只由主进程执行采样
         if self.rank == 0:
+            # 根据词表分数和采样参数选择输出
             token_ids = self.sampler(logits, self.prepare_sample(seqs))
+        # 清除本次全局前向元数据，避免影响后续调用
         reset_context()
+        # 普通引擎只返回主进程的采样 ID
         return token_ids
 
     # capture the CUDA graph:
@@ -456,3 +546,6 @@ class ModelRunner:
             block_tables=block_tables,
             outputs=outputs,
         )
+    def run_chunked(self, seqs):
+        from myvllm.engine.chunk_runtime import run_chunked
+        return run_chunked(self, seqs)

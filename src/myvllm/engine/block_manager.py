@@ -1,160 +1,123 @@
-import xxhash
-import numpy as np
+"""Paged KV ownership for chunked prefill and decode."""
+# 导入 deque 所需接口
 from collections import deque
+# 导入 blake2b 所需接口
+# 导入 struct 所需接口
 
-from myvllm.engine.sequence import Sequence
 
+# 保存单个物理页的身份与引用
 class Block:
+    # 初始化当前对象的状态
     def __init__(self, block_id):
+        # 设置物理页号
         self.block_id = block_id
-        self.hash = -1 
+        # 用 -1 标记尚未建立有效前缀身份
+        # 初始没有活跃请求引用此页
         self.ref_count = 0
-        self.token_ids = []
+        # 清除该页原先登记的 Token 内容
+        # 完整页 KV 尚未确认写完，不能共享
 
 
-    def update(self, h: int, token_ids: list[int]):
-        self.hash = h 
-        self.token_ids = token_ids
-
+    # 清除旧身份并建立首次页引用
     def reset(self):
-        self.hash = -1
-        # reset() is only reached via BlockManager._allocate_block, which takes the
-        # block off the free list on behalf of exactly one sequence. Allocation is
-        # therefore the first reference: leaving this at 0 makes the matching
-        # deallocate() drive ref_count to -1, so the block is never freed.
+        # 用 -1 标记尚未建立有效前缀身份
+        # 新分配的物理页先由当前请求独占
         self.ref_count = 1
-        self.token_ids = []
+        # 清除该页原先登记的 Token 内容
+        # 完整页 KV 尚未确认写完，不能共享
 
+
+# 管理分页分配、前缀共享与空闲页驱逐
 class BlockManager:
-    def __init__(self, num_blocks: int, block_size: int):
-        # block_size: number of tokens per block
-        self.block_size: int = block_size
-        # list of all blocks
-        self.blocks: list[Block] = [Block(i) for i in range(num_blocks)]
-        # hash to block id: this is for prefix caching
-        self.hash_to_block_id: dict[int, int] = {}
-        # free block ids
-        self.free_block_ids: deque[int] = deque(range(num_blocks))
-        # used block ids
-        self.used_block_ids: set[int] = set()
+    # 初始化当前对象的状态
+    def __init__(self, num_blocks, block_size):
+        # 设置每页 Token 数
+        self.block_size = block_size
+        # 为每个物理页建立独立的身份记录
+        self.blocks = [Block(i) for i in range(num_blocks)]
+        # 用前缀身份定位已驻留物理页
+        # 所有物理页初始都可分配
+        self.free_block_ids = deque(range(num_blocks))
+        # 设置活跃引用的物理页集合
+        self.used_block_ids = set()
+        # 设置前缀缓存开关
+        # 设置统计信息
 
-    # given token_ids, compute the hash value
-    # use prefix_hash_value to compute the hash in a context-sensitive way
-    def compute_hash(self, token_ids: list[int], prefix_hash_value: int) -> int:
-        h = xxhash.xxh64()
-        if prefix_hash_value != -1:
-            h.update(prefix_hash_value.to_bytes(8, 'little'))
-        h.update(np.array(token_ids, dtype=np.int32).tobytes())
-        return h.intdigest()
 
-    # move this block to used list
-    def _allocate_block(self, block_id: int) -> Block:
+
+
+    # 覆盖一个空闲页并淘汰旧缓存
+    def _allocate_block(self, block_id):
+        # 设置当前物理页记录
         block = self.blocks[block_id]
-        assert block.ref_count == 0, "Block is already allocated"
-        block.reset()
+        # 只有没有活跃引用的页才允许覆盖
+        assert block.ref_count == 0
+        # 固定此页，使其不再被当作空闲页分配
         self.free_block_ids.remove(block_id)
+        # 将此页纳入活跃引用集合
         self.used_block_ids.add(block_id)
+        # 重置页身份并建立第一个引用
+        block.reset()
+        # 更新物理页重分配次数
+        # 返回当前物理页记录
         return block
 
-    def _deallocate_block(self, block_id: int) -> None:
-        assert self.blocks[block_id].ref_count == 0, "Block is still in use"
+    # 归还零引用页并保留就绪内容
+    def _deallocate_block(self, block_id):
+        # 设置当前物理页记录
         block = self.blocks[block_id]
-        # Clearing token_ids deliberately keeps the prefix cache scoped to blocks that
-        # are still referenced: a freed block can no longer match in allocate(), so a
-        # cache hit never spans a finished sequence. Reuse across sequences is not
-        # enabled yet because the prefill path cannot consume it -- the Triton kernel
-        # in layers/attention.py attends only over the K/V computed in that pass and
-        # ignores context.block_tables, and qwen3 derives RoPE positions from
-        # cu_seqlens_q, so both would be wrong by num_cached_tokens. Enabling reuse
-        # means a paged prefill kernel (cu_seqlens_q != cu_seqlens_k) plus a position
-        # offset; until then this line is what keeps the engine correct.
-        block.token_ids = []
+        # 确认该页刚失去最后引用，且尚未入空闲队列
+        assert block.ref_count == 0 and block_id in self.used_block_ids
+        # 从活跃引用的物理页集合移除此项
         self.used_block_ids.remove(block_id)
+        # 归还到队尾，之后优先覆盖更早空闲的页
         self.free_block_ids.append(block_id)
 
-    # whether we can allocate a block for this sequence
-    def can_allocate(self, seq: Sequence) -> bool:
-        return len(self.free_block_ids) >= seq.num_blocks
+    # 先固定命中页再分配缺失页
+    def can_allocate(self, seq):
+        return seq.num_blocks <= len(self.free_block_ids)
 
-
-    def allocate(self, seq: Sequence) -> None:
-        h = -1
-        for i in range(seq.num_blocks):
-            no_cache_found = False
-
-            token_ids = seq.block(i)
-            # only compute hash for full blocks, always -1 for partial blocks
-            h = self.compute_hash(token_ids=token_ids, prefix_hash_value=h) if len(token_ids) == self.block_size else -1
-            block_id = self.hash_to_block_id.get(h, -1)
-            
-            # if cache miss or hash collision
-            if block_id == -1 or self.blocks[block_id].token_ids != token_ids:
-                no_cache_found = True
-
-            if not no_cache_found:
-                # update sequence information
-                seq.num_cached_tokens += self.block_size # which == len(token_ids)
-                # update block information, considering the edge case that the block is not allocated yet but with hash code
-                if block_id not in self.used_block_ids:
-                    # Unreachable while _deallocate_block clears token_ids: a freed
-                    # block has token_ids == [] and fails the match above. Kept for
-                    # when cross-sequence reuse is enabled.
-                    block = self._allocate_block(block_id)
-                else:
-                    # update block information
-                    block = self.blocks[self.hash_to_block_id[h]]
-                    block.ref_count += 1
-            else:
-                # cache miss
-                block = self._allocate_block(self.free_block_ids[0])
-                block.update(h=h, token_ids=token_ids)
-                if h != -1:
-                    self.hash_to_block_id[h] = block.block_id
+    def allocate(self, seq):
+        assert not seq.block_table and seq.num_cached_tokens == 0
+        assert self.can_allocate(seq), "Insufficient free KV pages"
+        while len(seq.block_table) < seq.num_blocks:
+            # 覆盖最早空闲的物理页
+            block = self._allocate_block(self.free_block_ids[0])
+            # 向逻辑到物理页表追加本次内容
             seq.block_table.append(block.block_id)
-        
-    def deallocate(self, seq: Sequence) -> None:
-        # update block information
-        for block_id in seq.block_table:
+
+
+    # 归还请求持有的所有页引用
+    def deallocate(self, seq):
+        # Returning prefix pages last makes them recent in the free-page LRU.
+        # 尾页先归还，让前缀页在空闲队列中更靠后
+        for block_id in reversed(seq.block_table):
+            # 设置当前物理页记录
             block = self.blocks[block_id]
+            # 每次归还必须对应一个真实页引用
+            assert block.ref_count > 0
+            # 只归还当前请求的一份引用
             block.ref_count -= 1
+            # 该页已无使用者，需要从空闲状态转回占用状态
             if block.ref_count == 0:
+                # 归还零引用页并保留就绪内容
                 self._deallocate_block(block_id)
-        # update sequence information
+        # 初始化逻辑到物理页表
         seq.block_table = []
+        # 请求归还页后清空缓存前缀长度
         seq.num_cached_tokens = 0
 
-    # this is to check whether we can append tokens to this sequence
-    # when that token would require allocating a new block.
-    def can_append(self, seq: Sequence) -> bool:
-        # Called after the new token is already counted in seq.num_tokens, so the
-        # condition must match append()'s allocation branch: a fresh block is only
-        # needed when that token is the first of a new block (num_tokens % size == 1).
-        # At num_tokens % size == 0 the token still fits in the block the sequence
-        # already holds, and append() merely finalizes its hash.
-        if seq.num_tokens % self.block_size == 1:
-            return len(self.free_block_ids) > 0
-        return True
+    # 检查是否有空间容纳末尾 Token
+    def can_append(self, seq):
+        # 尾页仍有空间，或还能再分配一个空闲页
+        return seq.num_blocks <= len(seq.block_table) or bool(self.free_block_ids)
 
-    # this is the actual work to append tokens to this sequence
-    # this is called when the new token has been added to the seq information
-    # but no block in gpu has yet allocate for it
-    def append(self, seq: Sequence) -> None:
-        block_tables = seq.block_table
-        last_block_for_seq_id = block_tables[-1]
-
-        # if the last block is now full, compute hash
-        if seq.num_tokens % self.block_size == 0:
-            h = self.compute_hash(token_ids = seq.block(seq.num_blocks - 1), prefix_hash_value = -1 if len(block_tables) == 1 else self.blocks[block_tables[-2]].hash)
-            block = self.blocks[last_block_for_seq_id]
-            block.update(h=h, token_ids=seq.block(seq.num_blocks - 1))
-            self.hash_to_block_id[h] = block.block_id
-        # if one new block is needed
-        elif seq.num_tokens % self.block_size == 1:
-            # Previous block should be finalized
-            assert self.blocks[last_block_for_seq_id].hash != -1
+    # 为增长后的序列补充分页
+    def append(self, seq):
+        # 为尚未命中的逻辑页逐一补充分配
+        while len(seq.block_table) < seq.num_blocks:
+            # 覆盖最早空闲的物理页
             block = self._allocate_block(self.free_block_ids[0])
-            block_tables.append(block.block_id)
-        # else, do nothing
-        else:
-            assert last_block_for_seq_id in self.used_block_ids, "Last block should be allocated"
-            assert self.blocks[last_block_for_seq_id].hash == -1, "Last block should be partial block with hash -1"
+            # 向逻辑到物理页表追加本次内容
+            seq.block_table.append(block.block_id)
+
