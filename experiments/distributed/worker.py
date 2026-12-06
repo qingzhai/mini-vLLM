@@ -82,14 +82,20 @@ def main():
                             device_id=torch.device('cuda', local))
     # 设置模型计算通信组
     model_group = dist.group.WORLD
+    # DP 两卡分别持有完整模型，需要单 rank 模型组
+    if mode == 'dp2':
+        # 设置量化模块或通信分组
+        groups = [dist.new_group([i], backend='nccl', timeout=timedelta(seconds=180)) for i in range(world)]
+        # 完整副本只在自身模型组计算，避免被 WORLD 错误分片
+        model_group = groups[rank]
     # 输出本轮进度或诊断信息
     print(f'[{mode} rank {rank}] loading existing Qwen3-8B, model TP={dist.get_world_size(model_group)}', flush=True)
     # 设置 KV 页数量或页表
-    pages = config['logical_kv_pages']
+    pages = config['logical_kv_pages'] if mode in ('single', 'tp2') else config['logical_kv_pages']//2
     # 设置受控 Target 执行器
     target = Target(config['model_path'], local, model_group, pages)
     # 只有 TP2 才允许将模型分片到两卡
-    assert target.tp == (2 if mode == 'tp2' else 1), 'Unexpected TP size'
+    assert target.tp == (2 if mode == 'tp2' else 1), 'Replica group unexpectedly shards full-model DP weights'
     # 等待 GPU 工作结束，使计时和完成响应准确
     torch.cuda.synchronize()
     # 等所有卡完成模型加载后再处理控制器命令

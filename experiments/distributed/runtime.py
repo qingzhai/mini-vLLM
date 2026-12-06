@@ -27,7 +27,7 @@ class Session:
         self.pump_thread = None
 
     def __enter__(self):
-        expected = 1
+        expected = 2 if self.mode == 'dp2' else 1
         auth = secrets.token_bytes(32)
         self.listener = Listener(('127.0.0.1', 0), authkey=auth)
         accepted = queue.Queue()
@@ -178,7 +178,7 @@ def run_load(session, case, config, diagnostic=False, partial_path=None):
     # 全局驻留上限必须是支持范围内的偶数
     assert 2 <= cap <= 8 and cap % 2 == 0
     # 设置每个副本的页数
-    replica_pages = config['logical_kv_pages']
+    replica_pages = config['logical_kv_pages']//2 if mode == 'dp2' else config['logical_kv_pages']
     # 设置可调度 worker
     engines = list(session.clients)
     pools = {rank: PagePool(replica_pages) for rank in engines}
@@ -237,7 +237,7 @@ def run_load(session, case, config, diagnostic=False, partial_path=None):
             # 设置请求编号
             rid = waiting[0]
             # 设置可接纳请求的副本
-            candidates = [0] if len(active[0]) < cap else []
+            candidates = [r for r in engines if len(active[r]) < (cap//2 if mode == 'dp2' else cap)]
             # 可接纳请求的副本未就绪或为空时执行此分支
             if not candidates:
                 # 停止当前循环，保留已有进度
