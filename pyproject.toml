@@ -6,6 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "minivllm-inference-lab"
 version = "0.1.0"
 description = "Qwen3 inference experiments based on MinivLLM: KV scheduling, DFlash, CUDA Graph and multi-GPU deployment"
+readme = "README.md"
 requires-python = ">=3.11,<3.12"
 license = {text = "Apache-2.0"}
 dependencies = [
