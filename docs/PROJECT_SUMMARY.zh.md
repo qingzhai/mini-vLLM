@@ -143,7 +143,7 @@ TP2 的主要结果是分摊每卡内存，峰值约 20.08→10.10 GiB；本轮�
 
 官方 Qwen3-8B-AWQ checkpoint 的 group128 张量沿用现有加载器。基础路径使用 PyTorch 逐层反量化和矩阵乘。当前验证覆盖 CPU 合成权重，GPU 性能待测。
 
-历史性能表对应 [experimental 的 Triton GEMM 路径](https://github.com/qingzhai/mini-vLLM/tree/experimental/results/awq)。
+历史 A100 数据来自 `awq-triton` 入口使用的 tile 内反量化与 GEMM。该实验对照 FP16 基线，保留原执行配置和测量结果。 [Triton GEMM 历史结果](../results/awq/README.md)
 
 ## 7. EAGLE3 / DFlash / DSpark 方法对照与消融
 

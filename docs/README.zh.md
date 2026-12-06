@@ -24,7 +24,7 @@
 
 这些简称用于定位记录，不代表执行开关或可以累乘的优化阶段。完整条件见[项目总结](PROJECT_SUMMARY.zh.md#experiment-index)。
 
-基础量化的模型目录和运行参数见 [AWQ W4A16 基础推理](../experiments/awq/README.md)。历史 Triton GEMM 数据见 [experimental 分支结果](https://github.com/qingzhai/mini-vLLM/tree/experimental/results/awq)。
+基础量化的模型目录和运行参数见 [AWQ W4A16 基础推理](../experiments/awq/README.md)。历史 Triton GEMM 数据见 [Triton GEMM 结果](../results/awq/README.md)。
 
 ## 实验记录
 

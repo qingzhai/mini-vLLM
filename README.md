@@ -4,7 +4,7 @@
 
 Git 提交历史已按技术功能重新整理，可按提交顺序阅读各项实现。
 
-AWQ W4A16 基础推理使用 PyTorch 反量化与矩阵乘。Triton GEMM 路径及其历史记录见 [experimental](https://github.com/qingzhai/mini-vLLM/tree/experimental)。
+AWQ W4A16 基础推理使用 PyTorch 反量化与矩阵乘。本分支另有 Triton GEMM 性能复现实验。已有 A100 数据对应 `awq-triton`，基础推理继续使用 `awq`。 [Triton GEMM 实验](experiments/awq/TRITON_GEMM.md) · [历史结果](results/awq/README.md)
 
 代码围绕一份核心引擎组织，各实验保留独立配置和入口。主要优化与性能评测使用 A100-PCIE-40GB 和 Qwen3-8B；Qwen3-0.6B 用于早期基础推理、前缀缓存及分块调度的功能检查，未完成与 8B 同等范围的性能评测。所有性能结论都限定相应负载和比较对象。
 

@@ -53,6 +53,7 @@ python scripts/prepare_sharegpt_factorial.py --work-root "$WORK_ROOT"
 | `python scripts/run.py dflash-graph` | G1：AR/DFlash × Eager/Graph，各三轮、每请求 256 输出 |
 | `python scripts/run.py distributed` | M1：单卡及三种双卡模式，burst/stream、每请求 64 输出 |
 | `python scripts/run.py awq -- "提示词"` | AWQ W4A16 单卡基础推理，GPU 性能待测 |
+| `python scripts/run.py awq-triton` | Triton AWQ 与 FP16 历史性能对照，两套完整权重、四种负载各三轮 |
 | `python scripts/run.py prefix` / `chunked` | 前缀、LRU、分块与组合的功能检查 |
 | `python scripts/run.py decode` / `prefill` | 局部 Attention 算子检查，不代替完整模型实验 |
 

@@ -9,4 +9,4 @@
 
 各表精度与执行路径不同；加速比只适用于表内指定基线，不能跨表相乘。
 
-基础 AWQ 的 GPU 性能待测。历史 A100 指标对应 [experimental 的 Triton GEMM 路径](https://github.com/qingzhai/mini-vLLM/tree/experimental/results/awq)。
+历史 A100 指标对应 [Triton AWQ 与 FP16 对照](awq/README.md)。基础 AWQ 的 GPU 性能待测。

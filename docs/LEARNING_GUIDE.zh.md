@@ -164,6 +164,8 @@ Prefix 哈希包含上一块哈希和本块 token；命中还检查 token 内容
 
 本项目没有 PP。PD 首 token 由 P 卡发出，迁移完成且收到两端 ACK 后释放 P 页，D 再处理这个待计算 token。handoff 是同步协议，不要描述为异步传输与计算重叠。
 
+量化实验可对照 [Triton _gemm](../experiments/awq/awq_linear.py#L20) 的 tile 内解包和 [基础量化 Linear](../experiments/awq/reference_linear.py) 的逐层反量化。
+
 ### 8. 比较三种 Draft，再解释 DSpark 的正负收益
 
 先读 [三方法正式结果](../results/speculative_compare/legacy-target-formal-20261021/README.md)，记住条件：十二条唯一输入、每条 256 输出、三轮、单张 A100、串行请求。252/252 是七种投机模式各 36 次完整生成一致，不是 252 条不同 Prompt。相对的是各 Draft 进程自己测的 AR Eager；旧 DFlash＋Graph 的 2.99×/1.52× 相对 AR Graph，两组不能混用。
