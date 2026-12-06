@@ -111,7 +111,7 @@
     "scripts/import_sharegpt_factorial.py": "d2a41b422e13cedabc6b447bff9b4e72ccf0dd69fe4ce77f89abed4ad8578cd9",
     "scripts/prepare_sharegpt_factorial.py": "dc4c294d1b119d360658ad76e8c2cd16b9eef530db82d04dc0911f5b47421252",
     "scripts/prepare_workload.py": "cde11dd77d25c6e0f53a45485d6d22f3f5f7d238ae730eea55e86451c7b426bb",
-    "scripts/run.py": "c0b331c83ba87a736cec11e641b04a55a124a22ac130420f3447c79f47847f08",
+    "scripts/run.py": "385e3e8541d211dbb7246aec01e85d20935f1607e06fe0aafe0da379b0c571a9",
     "scripts/run_sharegpt_factorial.sh": "f0f055834d8f0c1d4688ae1003311ef12bd9a8d71fef4756b7bfa9a7986eb005",
     "scripts/setup_sharegpt_env.sh": "c2f369bf542fe122f8dbdf3bbc89c1454aeb6b12f88c8006d5df64602018a6e0",
     "scripts/update_manifest.py": "7503a73c55a7eb0b07d01a3e24159bd5a71eb925443e6c002a0dce03bad9a7d3",
@@ -255,6 +255,11 @@
     "experiments/awq/README.md": "7909e530ba252068efec21001462f8d06b8ec0c2e7e013e881230a063e2ad21c",
     "experiments/awq/awq_loader.py": "568267013f865954113aafdd98aa618cbbc8cc702c6e0ae31d33569b9e699121",
     "experiments/awq/infer_awq.py": "8a14121c4c6043699aca139699a7ccf49e36fc69b8ca5ac829d4c4e37f25674d",
-    "experiments/awq/reference_linear.py": "679b184af33d86593787975e8cb779b2cb7b1eb696226596a500541164e46ca0"
+    "experiments/awq/reference_linear.py": "679b184af33d86593787975e8cb779b2cb7b1eb696226596a500541164e46ca0",
+    "experiments/awq/awq_linear.py": "a48f6e0990ae6f546b2bd5ffa0c2c9cad3fc01a2f4238f4d3884f94d0860592e",
+    "experiments/awq/bench_awq.py": "6a150117f207261cef0bd671adfe65217655bd4a235e43acc424f5fbe721a275",
+    "experiments/awq/fp32_head.py": "6e372070dec39bc82a3729a27d1868f9d83e1cc879d1b014a977275c15ae8914",
+    "experiments/awq/run.py": "c104e8a2d0dc218e9e15be11fa639f9f24a8c741118bb5ea6ca01fa9d028ec8b",
+    "experiments/awq/summarize.py": "50490d4fefc8669facef7ec384518d090a51a5ab5c9fb35148bec16bdbd96886"
   }
 }

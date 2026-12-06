@@ -25,6 +25,7 @@ ENTRIES = {
     'sharegpt': ('experiments/sharegpt', 'bench_sharegpt.py'),
     'sharegpt-factorial': ('experiments/sharegpt', 'bench_sharegpt.py'),
     'awq': ('experiments/awq', 'infer_awq.py'),
+    'awq-triton': ('experiments/awq', 'run.py'),
     'prefix': ('experiments/prefix', 'bench_prefix.py'),
     'chunked': ('experiments/chunked', 'bench_chunked.py'),
     'decode': ('benchmarks', 'benchmark_decoding.py'),
